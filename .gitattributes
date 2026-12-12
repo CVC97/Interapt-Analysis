@@ -1,0 +1,4 @@
+# Notebooks are committed without their outputs, which can show students' rows. Needs the filter, once per clone:
+# nbstripout --install (README.md)
+*.ipynb filter=nbstripout
+*.ipynb diff=ipynb

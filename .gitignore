@@ -1,0 +1,6 @@
+# The students' data: never commit, never share (design_notes.md)
+interapt-data/
+
+.venv*/
+__pycache__/
+.ipynb_checkpoints/

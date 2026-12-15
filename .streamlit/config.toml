@@ -1,0 +1,7 @@
+# Read when Streamlit is started from this directory (README.md).
+[server]
+address = "localhost"       # reachable from this computer only
+headless = true
+
+[browser]
+gatherUsageStats = false    # Streamlit would otherwise send usage statistics to its makers

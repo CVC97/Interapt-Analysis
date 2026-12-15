@@ -7,7 +7,7 @@
 The first run makes the config (~/.config/interapt/config.toml) with a new personal key and prints the line that has
 to go into api/config.php on the server.
 
-Each pull is a folder interapt-data/raw/<time in UTC>/ with one file per table (<table>.jsonl, one row per line, as
+Each pull is a folder interapt-data/raw/database/<time in UTC>/ with one file per table (<table>.jsonl, one row per line, as
 the database has it) and manifest.json. load.py reads it into pandas. interapt-data/ is in .gitignore and must stay
 there: it holds the students' data, which is never shared. Only the standard library is needed.
 """
@@ -75,7 +75,7 @@ def load_config(path: Path) -> dict:
         raise PullError(f"{url}: only https, or the key and the data would travel unencrypted")
 
     data_dir = Path(config.get("data_dir", DATA_DIR)).expanduser().resolve()
-    if git_would_track(data_dir / "raw" / "pull" / "users.jsonl"):
+    if git_would_track(data_dir / "raw" / "database" / "pull" / "users.jsonl"):
         raise PullError(f"git doesn't ignore {data_dir}: add it to .gitignore first, or the data could be committed")
     return {"data_dir": data_dir, "url": url, "key": key}
 
@@ -155,7 +155,7 @@ def pull_portal(url: str, key: str, folder: Path) -> dict:
 
 
 def pull(config: dict) -> Path:
-    raw = config["data_dir"] / "raw"
+    raw = config["data_dir"] / "raw" / "database"
     raw.mkdir(parents=True, exist_ok=True, mode=0o700)
     started = datetime.now(timezone.utc)
     target = raw / started.strftime("%Y-%m-%dT%H%M%SZ")

@@ -1,19 +1,39 @@
-"""Reads a pull (pull.py) into pandas: one DataFrame per table, with proper types and nothing else changed.
+"""Reads the raw data into pandas, with proper types and nothing else changed.
 
-    from load import load_pull
-    data = load_pull()                  # the latest pull; load_pull("2026-12-14T090000Z") for a certain one
+    from load import load_pull, load_survey
+    data = load_pull()                  # the database, latest pull; load_pull("2026-12-14T090000Z") for a certain one
     data["page_visits"]
+    survey = load_survey("t1")          # LimeSurvey, latest export of the survey t1 (see SURVEYS)
+    survey["responses"], survey["codebook"]
 
-Times are in UTC. `module` is the module's name ('pohl', ...) beside module_id. users has no usernames, they never
-leave the server; user_id links the other tables to users.id.
+Times are in UTC. In the database tables `module` is the module's name ('pohl', ...) beside module_id; users has no
+usernames, they never leave the server; user_id links the other tables to users.id. The survey part is below
+load_pull().
 """
 
+import html
 import json
+import os
+import re
+import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pandas as pd
 
-RAW_DIR = Path(__file__).resolve().parent / "interapt-data" / "raw"
+# INTERAPT_DATA_DIR points the scripts at other data, e.g. made-up data for a test.
+DATA_DIR = Path(os.environ.get("INTERAPT_DATA_DIR") or Path(__file__).resolve().parent / "interapt-data")
+RAW_DIR = DATA_DIR / "raw"
+DATABASE_DIR = RAW_DIR / "database"         # pull.py: <time in UTC>/<table>.jsonl
+LIMESURVEY_DIR = RAW_DIR / "limesurvey"     # add_survey.py: <label>_<survey id>/<export time>.lsa
+
+# The LimeSurvey surveys: id → label (the time of measurement). A new survey is added here before its first export
+# is filed; add_survey.py refuses unknown ids. If a survey is ever copied in LimeSurvey and runs on under a new id,
+# both ids get the same label.
+SURVEYS = {
+    "925571": "t1",     # „Interapt Evaluation vor der Versuchsdurchführung“, from 2026-12-14
+}
 
 # The tables' columns (interapt-portal/api/schema.sql) and how to read them. Needed for tables that are still empty,
 # and because the files hold times, decimals and JSON as text. A column missing here is kept as it comes.
@@ -59,12 +79,12 @@ CONVERT = {
 }
 
 
-def pulls(raw_dir: Path = RAW_DIR) -> list[str]:
+def pulls(raw_dir: Path = DATABASE_DIR) -> list[str]:
     """The names of all pulls, oldest first."""
     return sorted(p.parent.name for p in Path(raw_dir).glob("[0-9]*/manifest.json"))
 
 
-def load_pull(name: str | None = None, raw_dir: Path = RAW_DIR) -> dict[str, pd.DataFrame]:
+def load_pull(name: str | None = None, raw_dir: Path = DATABASE_DIR) -> dict[str, pd.DataFrame]:
     """All tables of one pull, by default the latest."""
     if name is None:
         names = pulls(raw_dir)
@@ -88,3 +108,269 @@ def _read_table(path: Path, columns: dict[str, str]) -> pd.DataFrame:
     for column, kind in columns.items():
         df[column] = CONVERT[kind](df[column])
     return df
+
+
+# ── LimeSurvey ────────────────────────────────────────────────────────────────────────────────────────────────────
+# A survey archive (.lsa, "Survey archive" in LimeSurvey's export menu) holds the survey's structure (.lss), the
+# responses (.lsr) and the time spent per page (.lsi). The responses' columns are named after LimeSurvey's internal
+# ids (_925571X107056X1050957); the structure turns them into the question codes (CodeB, KIM_KIM1, ...), so a changed
+# question text doesn't change a column. A question never shown has no value (NA); an unticked box in a multiple
+# choice that was shown is False.
+
+SURVEY_TIMEZONE = "Europe/Berlin"   # LimeSurvey stores its server's local time: converted to UTC like the database
+
+# The personal code's parts, as the login page builds it (interapt-portal/login/codename.js): 2 letters, the birth
+# month in two digits, 1 letter. Umlauts lose their dots (Ö → O), ß counts as S.
+CODE_PARTS = ["CodeA_SQ001", "CodeB", "CodeC_codeC"]
+
+META_COLUMNS = {
+    "id": "int", "submitdate": "time", "lastpage": "int", "startlanguage": "text", "seed": "text",
+    "startdate": "time", "datestamp": "time", "token": "text", "refurl": "text", "ipaddr": "text",
+}
+
+# How each LimeSurvey question type is stored. Types with answer options (L, !, O, F, H, R) get their kind from the
+# options, see _option_kind().
+TYPE_KIND = {
+    "5": "int", "A": "int", "B": "int", "C": "category", "E": "category", "G": "category", "Y": "category",
+    "I": "category", "M": "bool", "P": "bool", "N": "float", "K": "float", ":": "float", ";": "text",
+    "S": "text", "T": "text", "U": "text", "Q": "text", "D": "time", "*": "text",
+}
+
+
+def survey_exports(raw_dir: Path = LIMESURVEY_DIR) -> dict[str, list[str]]:
+    """The exports per survey folder (<label>_<survey id>), oldest first."""
+    folders = sorted(p for p in Path(raw_dir).glob("*") if p.is_dir())
+    return {f.name: sorted(p.name for p in f.glob("*.lsa")) for f in folders if any(f.glob("*.lsa"))}
+
+
+def survey_folder(survey_id: str) -> str:
+    """The folder of a survey's exports: <label>_<survey id>, e.g. t1_925571."""
+    if survey_id not in SURVEYS:
+        raise KeyError(f"survey {survey_id} is unknown: add it to SURVEYS in load.py, e.g. \"{survey_id}\": \"t2\"")
+    return f"{SURVEYS[survey_id]}_{survey_id}"
+
+
+def load_survey(survey: str | None = None, export: str | None = None,
+                raw_dir: Path = LIMESURVEY_DIR) -> dict[str, object]:
+    """One survey's latest export (or the one named). survey: its label ("t1"), its id ("925571") or its folder
+    ("t1_925571"); may be left out while there is only one survey.
+
+    responses: one row per response; meta columns (id, submitdate, ...), `complete`, `codename` (the full code, NA
+        while a part is missing) and `codename_prefix` (its first four characters, without the birthplace), the
+        answers by question code (subquestions as CODE_SUB), and the seconds spent per page (time_*).
+    codebook: one row per column of responses: question code, group, type, kind, texts, the condition under which it
+        was shown (relevance), answer labels.
+    info: the survey's label, id, title, settings that matter for the analysis, and the file.
+    """
+    exports = survey_exports(raw_dir)
+    if not exports:
+        raise FileNotFoundError(f"no survey export in {raw_dir}: add one with add_survey.py")
+    folders = list(exports) if survey is None else [
+        f for f in exports if survey in (f, *f.split("_", 1))]
+    if len(folders) != 1:
+        found = "none" if not folders else ", ".join(folders)
+        raise ValueError(f"load_survey({survey!r}): {found} of {', '.join(exports)} fit; name one of them")
+    folder = folders[0]
+    label, survey_id = folder.split("_", 1)
+    path = Path(raw_dir) / folder / (export or exports[folder][-1])
+
+    with zipfile.ZipFile(path) as archive:
+        def member(suffix):
+            names = [n for n in archive.namelist() if n.endswith(suffix)]
+            return ET.fromstring(archive.read(names[0])) if names else None
+        structure, responses, timings = member(".lss"), member(".lsr"), member(".lsi")
+    if structure is None or responses is None:
+        raise ValueError(f"{path} is not a survey archive: it needs an .lss and an .lsr")
+
+    tables = {section.tag: _xml_rows(section) for section in structure if section.find("rows") is not None}
+    survey = tables["surveys"][0]
+    language = survey["language"]
+    specs = _column_specs(tables, language)
+
+    raw_rows = _xml_rows(responses.find("responses"))
+    known = {spec["field"] for spec in specs} | set(META_COLUMNS)
+    unknown = sorted({field for row in raw_rows for field in row} - known)
+    specs += [{"field": f, "column": f, "kind": "text", "type": "?"} for f in unknown]
+
+    meta = [c for c in META_COLUMNS if any(c in row for row in raw_rows) or c in ("id", "submitdate")]
+    df = pd.DataFrame(raw_rows, columns=[*meta, *(s["field"] for s in specs)], dtype="object")
+    codes = _codename(df, {s["column"]: s["field"] for s in specs})
+    complete = df["submitdate"].notna() & (df["submitdate"] != "")
+    for column in meta:
+        df[column] = _convert(df[column], META_COLUMNS[column], {})
+    for spec in specs:
+        df[spec["field"]] = _convert(df[spec["field"]], spec["kind"], spec.get("values", {}))
+    df = df.rename(columns={s["field"]: s["column"] for s in specs})
+    df = df[meta].assign(complete=complete.astype("boolean"), **codes).join(df[[s["column"] for s in specs]])
+
+    if timings is not None:
+        groups = {g["gid"]: g for g in tables["groups"]}
+        group_names = {g["gid"]: g.get("group_name", "") for g in tables.get("group_l10ns", []) if g.get("language", language) == language}
+        questions = {q["qid"]: q["title"] for q in tables["questions"]}
+        section = next((e for e in timings.iter() if e.find("rows") is not None), None)
+        times = pd.DataFrame(_xml_rows(section), dtype="object")
+        if not times.empty:
+            names = {c: _timing_name(c, groups, group_names, questions) for c in times.columns}
+            times = times.rename(columns={c: n[0] for c, n in names.items()})
+            times = times.apply(lambda s: pd.to_numeric(s, errors="coerce")).astype({"id": "Int64"})
+            df = df.merge(times, on="id", how="left")
+            specs += [{"column": column, "kind": "float", "type": "time", "group_order": page, "group": group,
+                       "text": "seconds spent"} for column, page, group in names.values() if column != "id"]
+
+    codebook = pd.DataFrame(
+        [{k: s.get(k) for k in ("column", "question", "subquestion", "group_order", "group", "type", "kind", "text",
+                                 "subtext", "relevance", "mandatory", "labels", "field")} for s in specs]
+    )
+    info = {
+        "label": label, "survey_id": survey_id, "title": next((s.get("surveyls_title") for s in tables.get("surveys_languagesettings", [])
+                                               if s.get("surveyls_language") == language), None),
+        "file": str(path), "anonymized": survey.get("anonymized") == "Y", "datestamp": survey.get("datestamp") == "Y",
+        "unknown_columns": unknown, "timezone": SURVEY_TIMEZONE,
+    }
+    return {"responses": df, "codebook": codebook, "info": info}
+
+
+def _xml_rows(section) -> list[dict[str, str]]:
+    """LimeSurvey's XML tables: <rows><row><column>value</column>…</row></rows>. A column left out is NULL."""
+    rows = section.find("rows") if section is not None else None
+    return [] if rows is None else [{cell.tag.lstrip("_"): cell.text or "" for cell in row} for row in rows]
+
+
+def _plain(text: str | None) -> str:
+    """Question texts without HTML."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", text or ""))).strip()
+
+
+def _column_specs(tables: dict, language: str) -> list[dict]:
+    """One entry per column a response can have, in the survey's order."""
+    def localised(name, key):
+        return {r[key]: r for r in tables.get(name, []) if r.get("language", language) == language}
+
+    sid = tables["surveys"][0]["sid"]
+    groups = {g["gid"]: g for g in tables["groups"]}
+    group_names = {gid: r.get("group_name", "") for gid, r in localised("group_l10ns", "gid").items()}
+    texts = {qid: r.get("question", "") for qid, r in localised("question_l10ns", "qid").items()}
+    answer_texts = {aid: r.get("answer", "") for aid, r in localised("answer_l10ns", "aid").items()}
+    attributes = {}
+    for a in tables.get("question_attributes", []):
+        attributes.setdefault(a["qid"], {})[a["attribute"]] = a.get("value", "")
+
+    order = lambda r: int(r.get("question_order") or 0)
+    subquestions, options = {}, {}
+    for s in sorted(tables.get("subquestions", []), key=order):
+        subquestions.setdefault((s["parent_qid"], s.get("scale_id", "0")), []).append(s)
+    for a in sorted(tables.get("answers", []), key=lambda r: int(r.get("sortorder") or 0)):
+        options.setdefault((a["qid"], a.get("scale_id", "0")), []).append(
+            (a["code"], _plain(answer_texts.get(a.get("aid"), a.get("answer", "")))))
+
+    questions = sorted(tables["questions"], key=lambda q: (int(groups[q["gid"]]["group_order"]), order(q)))
+    specs = []
+    for q in questions:
+        qid, title, kind_of = q["qid"], q["title"], q["type"]
+        base = {
+            "question": title, "group_order": int(groups[q["gid"]]["group_order"]), "group": group_names.get(q["gid"]),
+            "type": kind_of, "text": _plain(texts.get(qid)), "relevance": q.get("relevance", ""),
+            "mandatory": q.get("mandatory") == "Y",
+        }
+        prefix = f"{sid}X{q['gid']}X{qid}"
+        answers = options.get((qid, "0"), [])
+        kind, values = _option_kind(answers) if answers and kind_of in "L!OFHR" else (TYPE_KIND.get(kind_of, "text"), {})
+        stored = lambda code: values[code] if code in values else int(code) if kind == "int" else code
+        labels = {stored(code): label for code, label in answers} or None     # keyed by the value in responses
+        add = lambda suffix, column, kind=kind, values=values, subquestion=None, subtext=None, labels=labels: specs.append(
+            {**base, "field": prefix + suffix, "column": column, "kind": kind, "values": values,
+             "subquestion": subquestion, "subtext": subtext, "labels": labels})
+
+        subs = subquestions.get((qid, "0"), [])
+        if kind_of == "X":
+            continue                                    # a text display, no answer
+        elif kind_of == "R":                            # ranking: the option chosen for each rank
+            for rank in range(1, int(attributes.get(qid, {}).get("max_answers") or len(answers)) + 1):
+                add(str(rank), f"{title}_{rank}", subquestion=str(rank))
+        elif kind_of in ";:":                           # array of texts or numbers: rows × columns
+            for y in subs:
+                for x in subquestions.get((qid, "1"), []):
+                    add(f"{y['title']}_{x['title']}", f"{title}_{y['title']}_{x['title']}", subquestion=f"{y['title']}_{x['title']}")
+        elif kind_of == "1":                            # dual scale
+            for s in subs:
+                for scale in ("0", "1"):
+                    k, v = _option_kind(options.get((qid, scale), []))
+                    add(f"{s['title']}#{scale}", f"{title}_{s['title']}_{scale}", k, v, s["title"],
+                        _plain(texts.get(s["qid"])), dict(options.get((qid, scale), [])) or None)
+        elif subs:
+            for s in subs:
+                add(s["title"], f"{title}_{s['title']}", subquestion=s["title"], subtext=_plain(texts.get(s["qid"])))
+                if kind_of == "P":
+                    add(f"{s['title']}comment", f"{title}_{s['title']}_comment", "text", {}, s["title"])
+        else:
+            add("", title)
+        if q.get("other") == "Y":
+            add("other", f"{title}_other", "text", {}, "other", None, None)
+            if kind_of == "P":
+                add("othercomment", f"{title}_other_comment", "text", {}, "other")
+        if kind_of == "O":
+            add("comment", f"{title}_comment", "text", {}, "comment")
+    return specs
+
+
+def _option_kind(answers: list[tuple[str, str]]) -> tuple[str, dict]:
+    """Numbers when the codes are numbers (1–6) or, failing that, the labels are (AO01 → 1); otherwise the codes."""
+    def number(text):
+        return int(text) if re.fullmatch(r"-?\d+", text.strip()) else None
+    if answers and all(number(code) is not None for code, _ in answers):
+        return "int", {}
+    if answers and all(number(label) is not None for _, label in answers):
+        return "int", {code: number(label) for code, label in answers}
+    return "category", {}
+
+
+def _convert(series: pd.Series, kind: str, values: dict) -> pd.Series:
+    blank = series.isna() | (series == "")
+    if kind == "bool":                                  # a ticked box is Y; shown and not ticked is ""
+        return series.map({"Y": True, "": False}).astype("boolean")
+    series = series.mask(blank)
+    if values:
+        series = series.map(values)
+    if kind == "int":
+        return pd.to_numeric(series).astype("Int64")
+    if kind == "float":
+        return pd.to_numeric(series).astype("float64")
+    if kind == "time":
+        local = pd.to_datetime(series, format="ISO8601")
+        # the hour that occurs twice when the clocks go back counts as winter time: at most an hour off, one night a year
+        return local.dt.tz_localize(SURVEY_TIMEZONE, ambiguous=False, nonexistent="shift_forward").dt.tz_convert("UTC")
+    if kind == "category":
+        return series.astype("category")
+    return series.astype("string")
+
+
+def _codename(df: pd.DataFrame, fields: dict[str, str]) -> dict[str, pd.Series]:
+    """The personal code as the login page builds it; NA where a part is missing or malformed."""
+    def letters(text):
+        text = unicodedata.normalize("NFD", str(text).replace("ß", "s")).upper()
+        return re.sub(r"[^A-Z]", "", text)
+
+    def part(column, check):
+        raw = df[fields[column]] if fields.get(column) in df else pd.Series(pd.NA, index=df.index, dtype="object")
+        return raw.map(lambda v: check(v) if isinstance(v, str) and v.strip() else pd.NA).astype("string")
+
+    mother = part(CODE_PARTS[0], lambda v: letters(v) if len(letters(v)) == 2 else pd.NA)
+    month = part(CODE_PARTS[1], lambda v: v.strip().zfill(2) if v.strip().isdigit() and 1 <= int(v) <= 12 else pd.NA)
+    place = part(CODE_PARTS[2], lambda v: letters(v)[:1] if letters(v) else pd.NA)
+    prefix = mother + month
+    return {"codename": prefix + place, "codename_prefix": prefix}
+
+
+def _timing_name(column: str, groups: dict, group_names: dict, questions: dict) -> tuple[str, int | None, str | None]:
+    """The timing columns' names (interviewtime → time_total, a page → time_p01, a question → time_CodeB), with the
+    page number and the page's (group's) name for the codebook."""
+    column = column.lstrip("_")
+    if column == "interviewtime":
+        return "time_total", None, None
+    match = re.fullmatch(r"\d+X(\d+)(?:X(\d+))?time", column)
+    if not match:
+        return column, None, None
+    gid, qid = match.groups()
+    page = int(groups[gid]["group_order"]) if gid in groups else None
+    name = f"time_{questions.get(qid, qid)}" if qid else f"time_p{page or 0:02d}"
+    return name, page, group_names.get(gid)

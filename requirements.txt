@@ -3,3 +3,4 @@ matplotlib
 nbstripout
 numpy
 pandas
+streamlit

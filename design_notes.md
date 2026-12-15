@@ -3,9 +3,9 @@
 How the data gets from the server to an analysis, and why it is done this way: for anyone (or any Claude session) who runs or extends it. **How to** set it up and run it is in `README.md`. The data is collected by the portal's API (`../interapt-portal/`: `api/schema.sql` is the schema, section 4 of its `design_notes.md` explains the tables) and by the LimeSurvey surveys that run beside the course (draft: `../Other/LimeSurvey/`; dates: `../Other/INTERAPT_dates.md`).
 
 
-## 1 Status (2026-12-12)
+## 1 Status (2026-12-15)
 
-The pull from the database is built (`pull.py` here, `api/export.php` in the portal) and tested locally, not yet on the server. `load.py` reads a pull into pandas with proper types. The LimeSurvey pull and the stages after raw are not built. The first survey (t1, group 2, Pohl) is on 2026-12-14.
+The pull from the database works (`pull.py` here, `api/export.php` in the portal; on the server since 2026-12-12). The surveys are exported by hand and filed with `add_survey.py`. `load.py` reads both into pandas with proper types (section 3). A dashboard shows the survey's answers as group numbers; a second app helps decide which response belongs to which account. The processed and analysis stages are not built yet. The t1 surveys started on 2026-12-14.
 
 
 ## 2 Decisions
@@ -14,7 +14,7 @@ The pull from the database is built (`pull.py` here, `api/export.php` in the por
 
 | Decision | Why |
 |---|---|
-| **Data is pulled straight from the web, at any time, as often as needed** | Not one export at the end: preliminary results during the semester, and the pipeline is tuned on them. Applies to the database and to LimeSurvey. |
+| **Data is pulled straight from the web, at any time, as often as needed** | Not one export at the end: preliminary results during the semester, and the pipeline is tuned on them. For the database; LimeSurvey offers no way, its exports are made by hand (below). |
 | **Python and pandas from the pull onwards** | |
 | **Only scripts are shared; everyone who runs the analysis pulls the data themselves** | Nothing sensitive is passed around. Jasper will probably analyse the data too; how is still open. |
 | **No SSH** | GWDG: „Zugang per SSH ist aus Sicherheitsgründen nicht möglich.“ So no tunnel to the database and no `mysqldump` on the server. |
@@ -26,11 +26,11 @@ The pull from the database is built (`pull.py` here, `api/export.php` in the por
 | **Notebooks are committed without their outputs** (`nbstripout`, `.gitattributes`) | Outputs can show students' rows. The filter has to be installed once per clone; without it git commits the outputs. |
 | **No generator for synthetic data** | The database holds only made-up data so far (Carlo, 2026-12-12), which serves for building and testing. That ends with the first students: the consent text rules out passing data to third parties, so from then on Claude sessions don't read pulled rows. |
 
-### Proposed (to be confirmed)
-
-| Proposal | Why |
-|---|---|
-| **LimeSurvey is read through its RemoteControl 2 API** (`export_responses`) | The only scripted way. Its administrator has to switch it on. Until then: a CSV exported by hand into the same folder; the steps after it are the same. |
+| **`raw/` has one folder per source: `database/` and `limesurvey/`** (Carlo, 2026-12-15) | The pulls pile up; in one folder they hid the surveys. |
+| **Survey folders are named `<label>_<survey id>`, e.g. `t1_925571`** (Carlo, 2026-12-15) | The id alone doesn't say which time of measurement it is. The labels are in `SURVEYS` in `load.py`, so `load_survey("t1")` works and a survey copied in LimeSurvey under a new id can keep its label. `add_survey.py` refuses an id not listed there. |
+| **Dashboard: a local Streamlit app, group numbers only** (Carlo, 2026-12-15) | To see how each question was answered while the survey runs. Local, as every copy of the data is; not hosted anywhere (the consent text). n, mean, SD and counts per option (a mean hides answers piled at one end); no free text, no code, no single response. **Small groups are shown too** (Carlo, 2026-12-15): a minimum of 5 would hide the Lernmodul almost always, since few students use it; the n stands beside every number instead, and with n = 1 a „mean“ is one person's answer. Streamlit's usage statistics are off (`.streamlit/config.toml`). |
+| **Matching survey responses to accounts: the script proposes, a person decides** (Carlo, 2026-12-15; either Carlo or Jasper) | The code is the only link and isn't unique, and the birthplace was missing from the first responses. `matching.py` lists the fitting accounts with evidence; `matching_app.py` records each decision in `interapt-data/matching/decisions.csv`, appended, never edited, so it also shows who decided what when. Unlike the dashboard it shows single responses and codes: for whoever matches. |
+| **LimeSurvey: exported by hand, as survey archive (`.lsa`)** (2026-12-15) | There is no way to pull it (the RemoteControl API isn't available). Of the formats offered (JSON, CSV, R, `.lsa`), the archive is the only one with the structure in it: the answers are named by LimeSurvey's ids, which the structure turns into the question codes, so neither a changed question text nor an export setting changes a column. The JSON export, for one, names columns by the full question text. It also holds the time spent per page. `add_survey.py` files it under the survey's id and the export's time and moves it out of the download folder. |
 
 
 ## 3 The pipeline
@@ -46,6 +46,8 @@ What counts as relevant is not known yet. So every choice that depends on the qu
 Lookup tables, kept with the scripts:
 - **Units.** The same unit has different names: a visit has `/learning/e2-damped-oscillations` or `/test/test-e-damped`, an attempt `e2-damped-oscillations-module` or `e-damped-oscillations-test`, a rating `e2-damped-oscillations`. Two ratings cover two routes: `t2-free-oscillations` (T1 and T2) and `p3-pendulum` (p2 and p3).
 - **Survey items.** Construct, scale (0–5, 1–6, 0–10 and 0–4 all occur), reversed or not, and the counterpart: most batteries exist twice, for the Lernmodul and for the Praktikumsbuch (`PB…`).
+
+**The surveys** (`load_survey()`): one row per response with the answers under their question codes (a subquestion as `KIM_KIM1`), `complete` (submitted), the seconds per page (`time_p01` …), and the personal code built as the login page builds it: `codename` (all five characters) and `codename_prefix` (the first four, without the birthplace). Scales are numbers (also `AO01` … `AO10`, by their labels); a question not shown is missing, an unticked box shown is `False`. LimeSurvey's times are German local time, converted to UTC. The codebook has, per column, the page, the type, the texts, the condition under which it was shown and the answer labels. Which items are reversed isn't in LimeSurvey: that list is still to be made (section 5).
 
 **Comparing results between people:** pulls made at different times differ. `received_at` is the server's clock, so a common cut-off on it gives everyone the same rows, apart from students deleted in between.
 
@@ -64,11 +66,15 @@ Lookup tables, kept with the scripts:
 
 ## 5 Open items
 
+- **The birthplace isn't asked (found 2026-12-15):** in survey 925571 the question `CodeC` has the condition `0`, so it is never shown, and it isn't mandatory. The ten responses until 2026-12-15 have no birthplace, so their code has four characters (`codename_prefix`), which matches more accounts than the full code. Set the condition to `1` and make it mandatory.
+- **Reversed items and scales:** a list of the constructs (KIM's subscales, CogLoad, ICAP, Rehfeldt), their items and which are reversed (e.g. KIM10–12, `usability_SQ002`), and the Lernmodul/Praktikumsbuch counterparts (`KIM`/`PBKIM`, `RehfeldtExp`/`PBRefehldtExp`, …).
+- **The t2 survey** will be a survey of its own (925571 is „vor der Versuchsdurchführung“): add its id to `SURVEYS` in `load.py` as `t2`.
+- **One decisions file for both:** the matching decisions are in the data folder of whoever made them. If Carlo and Jasper both match, their files differ. Either one person matches, or the file is passed on through the university's storage (it links responses to accounts, so it is data, not a script).
+- **Matching once the birthplace is asked:** the candidates then fit on all five characters; check whether the bulk acceptance (one candidate, active before) should then require the full code.
 - **Export on the server:** deploy the portal, add `export_keys` to the server's `api/config.php`, first pull. A pull made before the first students can be kept as test data.
 - **Consent and storage:** the consent text (`../interapt-portal/login/index.html`) promises processing „ausschließlich auf der sicheren IT-Infrastruktur der Universität Göttingen und der GWDG“. Everyone who pulls has their own copy, so this holds for each of their machines. To be confirmed with the data protection officer, who still has to agree to the text anyway.
 - **Withdrawals** must reach the local copies: delete older pulls on every machine and pull again. The survey answers have to be deleted in LimeSurvey separately.
 - **Sharing other than through git** (a zip, a synced folder) would include `interapt-data/` and notebook outputs.
-- **LimeSurvey (Monday, 2026-12-14):** the address, who runs it, whether RemoteControl is on, and an account that may export. The final survey as `.lss` (structure and settings, no answers), to check the codes and whether answers get a timestamp: without one, module use before and after t1 can't be told apart.
 - **Survey questions worth adding, if still possible:** whose account was used (own, partner's, guest), and the module username (optional).
 - **Test accounts:** a course key of their own (cohort `test`) would mark them without any code.
 - **Hidden tabs:** ending a visit when the tab is hidden and starting a new one on return would fix the page times without a schema change (in the modules).

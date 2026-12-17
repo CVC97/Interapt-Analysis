@@ -3,7 +3,7 @@
     from load import load_pull, load_survey
     data = load_pull()                  # the database, latest pull; load_pull("2026-12-14T090000Z") for a certain one
     data["page_visits"]
-    survey = load_survey("t1")          # LimeSurvey, latest export of the survey t1 (see SURVEYS)
+    survey = load_survey("t1")          # LimeSurvey, latest archive in limesurvey/t1_<survey id>/
     survey["responses"], survey["codebook"]
 
 Times are in UTC. In the database tables `module` is the module's name ('pohl', ...) beside module_id; users has no
@@ -26,14 +26,7 @@ import pandas as pd
 DATA_DIR = Path(os.environ.get("INTERAPT_DATA_DIR") or Path(__file__).resolve().parent / "interapt-data")
 RAW_DIR = DATA_DIR / "raw"
 DATABASE_DIR = RAW_DIR / "database"         # pull.py: <time in UTC>/<table>.jsonl
-LIMESURVEY_DIR = RAW_DIR / "limesurvey"     # add_survey.py: <label>_<survey id>/<export time>.lsa
-
-# The LimeSurvey surveys: id → label (the time of measurement). A new survey is added here before its first export
-# is filed; add_survey.py refuses unknown ids. If a survey is ever copied in LimeSurvey and runs on under a new id,
-# both ids get the same label.
-SURVEYS = {
-    "925571": "t1",     # „Interapt Evaluation vor der Versuchsdurchführung“, from 2026-12-14
-}
+LIMESURVEY_DIR = RAW_DIR / "limesurvey"     # by hand: <label>_<survey id>/<any name>.lsa, e.g. t1_925571/
 
 # The tables' columns (interapt-portal/api/schema.sql) and how to read them. Needed for tables that are still empty,
 # and because the files hold times, decimals and JSON as text. A column missing here is kept as it comes.
@@ -138,16 +131,20 @@ TYPE_KIND = {
 
 
 def survey_exports(raw_dir: Path = LIMESURVEY_DIR) -> dict[str, list[str]]:
-    """The exports per survey folder (<label>_<survey id>), oldest first."""
-    folders = sorted(p for p in Path(raw_dir).glob("*") if p.is_dir())
-    return {f.name: sorted(p.name for p in f.glob("*.lsa")) for f in folders if any(f.glob("*.lsa"))}
+    """The archives per survey folder (<label>_<survey id>), oldest export first. The order comes from the time the
+    archive was made (stored in it), not from the file name, so a downloaded file can keep its name."""
+    folders = sorted(p for p in Path(raw_dir).glob("*") if p.is_dir() and re.fullmatch(r"[^_]+_\d+", p.name))
+    exports = {f.name: sorted(f.glob("*.lsa"), key=lambda p: (_export_time(p), p.name)) for f in folders}
+    return {name: [p.name for p in paths] for name, paths in exports.items() if paths}
 
 
-def survey_folder(survey_id: str) -> str:
-    """The folder of a survey's exports: <label>_<survey id>, e.g. t1_925571."""
-    if survey_id not in SURVEYS:
-        raise KeyError(f"survey {survey_id} is unknown: add it to SURVEYS in load.py, e.g. \"{survey_id}\": \"t2\"")
-    return f"{SURVEYS[survey_id]}_{survey_id}"
+def _export_time(path: Path) -> tuple:
+    """When LimeSurvey made the archive (its server's local time), from the entries' dates in the zip."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return max(info.date_time for info in archive.infolist())
+    except (zipfile.BadZipFile, ValueError):
+        return ()
 
 
 def load_survey(survey: str | None = None, export: str | None = None,
@@ -164,7 +161,8 @@ def load_survey(survey: str | None = None, export: str | None = None,
     """
     exports = survey_exports(raw_dir)
     if not exports:
-        raise FileNotFoundError(f"no survey export in {raw_dir}: add one with add_survey.py")
+        raise FileNotFoundError(f"no survey archive in {raw_dir}: put the .lsa into {raw_dir}/<label>_<survey id>/, "
+                                "e.g. t1_925571/")
     folders = list(exports) if survey is None else [
         f for f in exports if survey in (f, *f.split("_", 1))]
     if len(folders) != 1:
@@ -179,8 +177,11 @@ def load_survey(survey: str | None = None, export: str | None = None,
             names = [n for n in archive.namelist() if n.endswith(suffix)]
             return ET.fromstring(archive.read(names[0])) if names else None
         structure, responses, timings = member(".lss"), member(".lsr"), member(".lsi")
+        ids = {m.group(1) for n in archive.namelist() if (m := re.fullmatch(r"survey_(\d+)\.lss", n))}
     if structure is None or responses is None:
         raise ValueError(f"{path} is not a survey archive: it needs an .lss and an .lsr")
+    if ids != {survey_id}:
+        raise ValueError(f"{path} is the archive of survey {', '.join(ids) or '?'}, not of {survey_id}: wrong folder?")
 
     tables = {section.tag: _xml_rows(section) for section in structure if section.find("rows") is not None}
     survey = tables["surveys"][0]

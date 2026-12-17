@@ -146,7 +146,8 @@ def main() -> None:
 
     exports = survey_exports()
     if not exports:
-        st.error("No survey export yet: file one with add_survey.py.")
+        st.error("No survey archive yet: put the .lsa into interapt-data/raw/limesurvey/<label>_<survey id>/, "
+                 "e.g. t1_925571/.")
         return
     folder = st.sidebar.selectbox("Survey", list(exports))
     survey = st.cache_data(load_survey)(folder)

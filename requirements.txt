@@ -3,4 +3,5 @@ matplotlib
 nbstripout
 numpy
 pandas
+scipy
 streamlit

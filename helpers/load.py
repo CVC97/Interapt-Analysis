@@ -77,8 +77,10 @@ def pulls(raw_dir: Path = DATABASE_DIR) -> list[str]:
     return sorted(p.parent.name for p in Path(raw_dir).glob("[0-9]*/manifest.json"))
 
 
-def load_pull(name: str | None = None, raw_dir: Path = DATABASE_DIR) -> dict[str, pd.DataFrame]:
-    """All tables of one pull, by default the latest."""
+def load_pull(name: str | None = None, raw_dir: Path = DATABASE_DIR,
+              exclude_users: list[int] | tuple[int, ...] = ()) -> dict[str, pd.DataFrame]:
+    """All tables of one pull, by default the latest. exclude_users: user ids (mock and test accounts) dropped from
+    every table here, so that nothing later sees them."""
     if name is None:
         names = pulls(raw_dir)
         if not names:
@@ -86,6 +88,12 @@ def load_pull(name: str | None = None, raw_dir: Path = DATABASE_DIR) -> dict[str
         name = names[-1]
     folder = Path(raw_dir) / name
     data = {table: _read_table(folder / f"{table}.jsonl", columns) for table, columns in COLUMNS.items()}
+
+    excluded = {int(u) for u in exclude_users}
+    for table, df in data.items():
+        key = "id" if table == "users" else "user_id" if "user_id" in df else None
+        if key and excluded:
+            data[table] = df[~df[key].isin(excluded)].reset_index(drop=True)
 
     names_by_id = data["modules"].set_index("id")["name"]
     for table, df in data.items():

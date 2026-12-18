@@ -9,6 +9,7 @@ analysis.ipynb      the analysis: calls the helpers and shows the results
 helpers/            the code behind them, imported, never run directly:
   load.py             reads the database pulls and the survey archives into pandas: load_pull(), load_survey()
   scales.py           Lernmodul vs. Praktikumsbuch per scale (Rehfeldt, ICAP, CogLoad, KIM): scores, tests, figure
+  engagement.py       ICAP from the module logs: per unit passive, active, constructive; a profile per student
 .streamlit/         keeps the dashboard on this computer, without usage statistics
 interapt-data/      the data (gitignored, only on your computer)
 ```
@@ -47,7 +48,7 @@ The file name doesn't matter: the newest archive in a folder (by the time LimeSu
 ```python
 from helpers.load import load_pull, load_survey
 
-data = load_pull()              # the database, latest pull; load_pull('2026-12-14T090000Z') for a certain one
+data = load_pull(exclude_users=[8])   # the database, latest pull, without mock/test accounts; or load_pull('2026-12-14T090000Z')
 data['question_attempts']
 
 survey = load_survey('t1')      # the newest archive of t1 (also by id: load_survey('925571'))

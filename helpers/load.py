@@ -1,6 +1,6 @@
 """Reads the raw data into pandas, with proper types and nothing else changed.
 
-    from load import load_pull, load_survey
+    from helpers.load import load_pull, load_survey
     data = load_pull()                  # the database, latest pull; load_pull("2026-12-14T090000Z") for a certain one
     data["page_visits"]
     survey = load_survey("t1")          # LimeSurvey, latest archive in limesurvey/t1_<survey id>/
@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 
 # INTERAPT_DATA_DIR points the scripts at other data, e.g. made-up data for a test.
-DATA_DIR = Path(os.environ.get("INTERAPT_DATA_DIR") or Path(__file__).resolve().parent / "interapt-data")
+DATA_DIR = Path(os.environ.get("INTERAPT_DATA_DIR") or Path(__file__).resolve().parents[1] / "interapt-data")
 RAW_DIR = DATA_DIR / "raw"
 DATABASE_DIR = RAW_DIR / "database"         # pull.py: <time in UTC>/<table>.jsonl
 LIMESURVEY_DIR = RAW_DIR / "limesurvey"     # by hand: <label>_<survey id>/<any name>.lsa, e.g. t1_925571/

@@ -4,10 +4,11 @@ Scripts for analysing the data of the learning modules (`https://interapt.uni-go
 
 ```
 pull.py             fetches the database from the server into interapt-data/raw/database/<time in UTC>/
-load.py             reads both into pandas: load_pull() and load_survey()
 dashboard.py        the survey answers in the browser: n, mean, SD, counts; never single responses
-analysis.py         Lernmodul vs. Praktikumsbuch per scale (Rehfeldt, ICAP, CogLoad, KIM), in cells (# %%)
-analysis.ipynb      the analysis (so far: what there is)
+analysis.ipynb      the analysis: calls the helpers and shows the results
+helpers/            the code behind them, imported, never run directly:
+  load.py             reads the database pulls and the survey archives into pandas: load_pull(), load_survey()
+  scales.py           Lernmodul vs. Praktikumsbuch per scale (Rehfeldt, ICAP, CogLoad, KIM): scores, tests, figure
 .streamlit/         keeps the dashboard on this computer, without usage statistics
 interapt-data/      the data (gitignored, only on your computer)
 ```
@@ -44,7 +45,7 @@ interapt-data/raw/limesurvey/t2_<id>/...
 The file name doesn't matter: the newest archive in a folder (by the time LimeSurvey made it) is read. An archive of another survey in the folder is refused. Move rather than copy, so no copy stays in the downloads. In Python:
 
 ```python
-from load import load_pull, load_survey
+from helpers.load import load_pull, load_survey
 
 data = load_pull()              # the database, latest pull; load_pull('2026-12-14T090000Z') for a certain one
 data['question_attempts']

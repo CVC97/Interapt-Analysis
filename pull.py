@@ -8,7 +8,7 @@ The first run makes the config (~/.config/interapt/config.toml) with a new perso
 to go into api/config.php on the server.
 
 Each pull is a folder interapt-data/raw/database/<time in UTC>/ with one file per table (<table>.jsonl, one row per line, as
-the database has it) and manifest.json. load.py reads it into pandas. interapt-data/ is in .gitignore and must stay
+the database has it) and manifest.json. helpers/load.py reads it into pandas. interapt-data/ is in .gitignore and must stay
 there: it holds the students' data, which is never shared. Only the standard library is needed.
 """
 

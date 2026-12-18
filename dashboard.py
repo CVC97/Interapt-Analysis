@@ -8,7 +8,7 @@ own data.
 
 import pandas as pd
 
-from load import CODE_PARTS, load_survey, survey_exports
+from helpers.load import CODE_PARTS, load_survey, survey_exports
 
 # Never shown, not even counted: the personal code's parts.
 HIDDEN_QUESTIONS = {part.split("_")[0] for part in CODE_PARTS}
